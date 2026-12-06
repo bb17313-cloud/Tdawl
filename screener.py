@@ -11,6 +11,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 STATE_FILE = "saudi_state.json"
 
+MIN_PCT = 0.5
+MIN_AVG_VOLUME = 30000
+TOP_N = 50
+
 SAUDI_NAMES = {
     "1120": "الراجحي", "1150": "الإنماء",
     "2222": "أرامكو", "2380": "بترو رابغ", "2381": "لوبريف", "2382": "أديس",
@@ -101,6 +105,34 @@ class GoogleSaudiStockParser(HTMLParser):
             self.in_price_div = False
 
 
+def parse_volume(text):
+    t = str(text).replace(",", "").replace("\xa0", "").strip().upper()
+    mult = 1
+    if t.endswith("K"):
+        mult = 1_000
+        t = t[:-1]
+    elif t.endswith("M"):
+        mult = 1_000_000
+        t = t[:-1]
+    elif t.endswith("B"):
+        mult = 1_000_000_000
+        t = t[:-1]
+    try:
+        return float(t) * mult
+    except:
+        return None
+
+
+def load_old_tickers():
+    if not os.path.exists(STATE_FILE):
+        return None
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return set(json.load(f).keys())
+    except:
+        return None
+
+
 def fetch_saudi_stock(ticker):
     for exch in ("TADAWUL", "TDWL"):
         url = f"https://www.google.com/finance/quote/{ticker}:{exch}?hl=en"
@@ -134,6 +166,15 @@ def fetch_saudi_stock(ticker):
             except:
                 continue
 
+            avg_volume = None
+            for i, txt in enumerate(parser.full_text):
+                if txt.lower() == "avg volume":
+                    for nxt in parser.full_text[i + 1:i + 4]:
+                        avg_volume = parse_volume(nxt)
+                        if avg_volume is not None:
+                            break
+                    break
+
             # استخراج النسبة بدقة (فقط النسب المنطقية للسوق السعودي)
             pct_change = 0.0
             joined = " ".join(parser.full_text)
@@ -151,7 +192,9 @@ def fetch_saudi_stock(ticker):
             if candidates:
                 pct_change = min(candidates)  # أقرب نسبة منطقية
 
-            if pct_change <= 0:
+            if pct_change < MIN_PCT:
+                return None
+            if avg_volume is None or avg_volume < MIN_AVG_VOLUME:
                 return None
 
             return {
@@ -238,15 +281,17 @@ def main():
         print("No rising stocks found.")
         return
 
-    if not has_market_changed(valid_stocks):
+    sorted_stocks = sorted(valid_stocks, key=lambda x: x["pct"], reverse=True)
+    top_stocks = sorted_stocks[:TOP_N]
+
+    old_tickers = load_old_tickers()
+
+    if not has_market_changed(top_stocks):
         print("No price updates since last run.")
         return
 
     ksa_tz = timezone(timedelta(hours=3))
     current_time = datetime.now(ksa_tz).strftime("%H:%M")
-
-    sorted_stocks = sorted(valid_stocks, key=lambda x: x["pct"], reverse=True)
-    top_stocks = sorted_stocks[:15]
 
     header = [
         "🚨 <b>Tadawul Market Movers</b>",
@@ -256,14 +301,18 @@ def main():
 
     lines = []
     for stock in top_stocks:
+        is_new = old_tickers is not None and stock["ticker"] not in old_tickers
+        icon = "🆕" if is_new else "🟢"
         tv_link = f"https://www.tradingview.com/symbols/TADAWUL-{stock['ticker']}/"
-        line = f"🟢 <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> {stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
+        line = f"{icon} <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> {stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
         lines.append(line)
 
     footer = ["", "📊 المصدر: Google Finance"]
 
-    message = "\n".join(header + lines + footer)
-    send_to_telegram(message)
+    chunks = [lines[i:i + 25] for i in range(0, len(lines), 25)]
+    for idx, chunk in enumerate(chunks):
+        parts = (header if idx == 0 else []) + chunk + (footer if idx == len(chunks) - 1 else [])
+        send_to_telegram("\n".join(parts))
 
 
 if __name__ == "__main__":
