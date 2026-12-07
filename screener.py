@@ -8,8 +8,9 @@ from datetime import datetime, timezone, timedelta
 STATE_FILE = "saudi_state.json"
 
 MIN_PCT = 0.5
-MIN_AVG_VOLUME = 30000   # يُطبَّق على حقل volume القادم من الـ API
+MIN_AVG_VOLUME = 30000  # يُطبَّق على حقل volume القادم من الـ API
 TOP_N = 50
+MAX_TG_LEN = 3800
 
 API_BASES = (
     "https://api.sahmk.sa/api/v1",
@@ -62,9 +63,9 @@ SAUDI_NAMES = {
     "4082": "مرنة", "4083": "تسهيل", "4130": "الباحة", "4280": "المملكة", "8313": "رسن",
     "8010": "التعاونية", "8012": "جزيرة تكافل", "8020": "ملاذ", "8030": "ميدغلف",
     "8040": "أليانز", "8050": "سلامة", "8060": "ولاء", "8070": "الدرع العربي",
-    "8100": "سايكو", "8120": "إتحاد الخليج", "8150": "أسيج", "8160": "التأمين العربية",
+    "8100": "سايكو", "8120": "اتحاد الخليج", "8150": "أسيج", "8160": "التأمين العربية",
     "8170": "الاتحاد", "8180": "الصقر", "8190": "المتحدة", "8200": "الإعادة",
-    "8210": "بوبا العربية", "8230": "تكافل الراجحي", "8240": "تشنب",
+    "8210": "بوبا العربية", "8230": "تكافل الراجحي", "8240": "تشب",
     "8250": "جي آي جي", "8260": "الخليجية", "8270": "بروج", "8280": "ليفا",
     "8300": "الوطنية", "8310": "أمانة", "8311": "عناية",
     "2080": "الغاز", "2081": "الخريف", "2082": "أكوا باور", "2083": "مرافق",
@@ -80,10 +81,31 @@ SAUDI_NAMES = {
 
 
 def to_float(value):
+    if value is None:
+        return None
     try:
         return float(str(value).replace(",", "").replace("%", "").strip())
-    except:
+    except (ValueError, TypeError):
         return None
+
+
+def api_get_json(path, api_key):
+    headers = {
+        "X-API-Key": api_key,
+        "User-Agent": "Mozilla/5.0 (compatible; TadawulMonitor/1.0)",
+    }
+    for base in API_BASES:
+        url = f"{base}{path}"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")[:300]
+            print(f"HTTP {e.code} from {url}: {body}")
+        except Exception as e:
+            print(f"Request failed for {url}: {e}")
+    return None
 
 
 def fetch_top_movers():
@@ -92,20 +114,7 @@ def fetch_top_movers():
         print("Missing SAHMK_API_KEY")
         return []
 
-    data = None
-    for base in API_BASES:
-        url = f"{base}/market/gainers/?limit={TOP_N}"
-        req = urllib.request.Request(url, headers={"X-API-Key": api_key})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as response:
-                data = json.loads(response.read().decode("utf-8"))
-            break
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", "ignore")[:300]
-            print(f"HTTP {e.code} from {base}: {body}")
-        except Exception as e:
-            print(f"Request failed for {base}: {e}")
-
+    data = api_get_json(f"/market/gainers/?limit={TOP_N}", api_key)
     if data is None:
         return []
 
@@ -151,7 +160,7 @@ def fetch_top_movers():
             "ticker": ticker,
             "name": name,
             "price": price,
-            "pct": pct
+            "pct": pct,
         })
 
     print("Rows from API:", len(rows), "| After filters:", len(stocks))
@@ -163,17 +172,7 @@ def fetch_tasi():
     if not api_key:
         return None
 
-    data = None
-    for base in API_BASES:
-        url = f"{base}/market/summary/?index=TASI"
-        req = urllib.request.Request(url, headers={"X-API-Key": api_key})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as response:
-                data = json.loads(response.read().decode("utf-8"))
-            break
-        except Exception as e:
-            print(f"TASI request failed for {base}: {e}")
-
+    data = api_get_json("/market/summary/?index=TASI", api_key)
     if not isinstance(data, dict):
         return None
 
@@ -187,73 +186,83 @@ def fetch_tasi():
     return {"value": value, "pct": pct, "change": change}
 
 
-def load_old_tickers():
+def load_state():
     if not os.path.exists(STATE_FILE):
-        return None
+        return {}
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return set(json.load(f).keys())
-    except:
-        return None
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception as e:
+        print("Failed to load state:", e)
+        return {}
 
 
-def has_market_changed(valid_stocks):
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        return True
-
-    new_snapshot = {
-        item["ticker"]: {"price": item["price"], "pct": item["pct"]}
-        for item in valid_stocks
-    }
-
-    old_snapshot = {}
-    if os.path.exists(STATE_FILE):
-        try:
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
-                old_snapshot = json.load(f)
-        except:
-            old_snapshot = {}
-
-    if new_snapshot == old_snapshot:
-        return False
-
+def save_state(snapshot):
     try:
         with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(new_snapshot, f, ensure_ascii=False)
-    except:
-        pass
+            json.dump(snapshot, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("Failed to save state:", e)
 
-    return True
+
+def build_message_chunks(header, lines, footer):
+    header_text = "\n".join(header)
+    footer_text = "\n".join(footer)
+    chunks = []
+    current_lines = []
+    current_len = len(header_text) + 1
+
+    for line in lines:
+        add_len = len(line) + 1
+        if current_lines and (current_len + add_len > MAX_TG_LEN):
+            chunks.append("\n".join([header_text] + current_lines))
+            current_lines = [line]
+            current_len = len(line) + 1
+        else:
+            current_lines.append(line)
+            current_len += add_len
+
+    if current_lines:
+        base = [header_text] if not chunks else []
+        chunks.append("\n".join(base + current_lines + [footer_text]))
+
+    return chunks
 
 
 def send_to_telegram(message_text):
-    bot_token = os.environ.get("TELEGRAM_TOKEN")
-    chat_id = os.environ.get("CHAT_ID")
+    bot_token = (os.environ.get("TELEGRAM_TOKEN") or "").strip()
+    chat_id = (os.environ.get("CHAT_ID") or "").strip()
 
     if not bot_token or not chat_id:
         print("Missing secrets")
-        return
+        return False
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": message_text,
         "parse_mode": "HTML",
-        "disable_web_page_preview": True
+        "disable_web_page_preview": True,
     }
 
     data = urllib.parse.urlencode(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data)
 
-    with urllib.request.urlopen(req, timeout=15) as response:
-        res = json.loads(response.read().decode("utf-8"))
-        print("Telegram Sent:", res.get("ok"))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            res = json.loads(response.read().decode("utf-8"))
+            ok = bool(res.get("ok"))
+            print("Telegram Sent:", ok)
+            return ok
+    except Exception as e:
+        print("Telegram send error:", e)
+        return False
 
 
 def main():
     print("Scanning Saudi Market...")
     valid_stocks = fetch_top_movers()
-
     print("Rising stocks count:", len(valid_stocks))
 
     if not valid_stocks:
@@ -263,11 +272,20 @@ def main():
     sorted_stocks = sorted(valid_stocks, key=lambda x: x["pct"], reverse=True)
     top_stocks = sorted_stocks[:TOP_N]
 
-    old_tickers = load_old_tickers()
+    old_snapshot = load_state()
+    old_tickers = set(old_snapshot.keys()) if old_snapshot else None
 
-    if not has_market_changed(top_stocks):
+    new_snapshot = {
+        item["ticker"]: {"price": item["price"], "pct": item["pct"]}
+        for item in top_stocks
+    }
+
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not is_manual and new_snapshot == old_snapshot:
         print("No price updates since last run.")
         return
+
+    save_state(new_snapshot)
 
     ksa_tz = timezone(timedelta(hours=3))
     current_time = datetime.now(ksa_tz).strftime("%H:%M")
@@ -288,16 +306,20 @@ def main():
     for stock in top_stocks:
         is_new = old_tickers is not None and stock["ticker"] not in old_tickers
         icon = "🆕" if is_new else "🟢"
-        tv_link = f"https://www.tradingview.com/chart/?symbol={urllib.parse.quote('TADAWUL:' + stock['ticker'])}"
-        line = f"{icon} <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> {stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
+        tv_link = (
+            "https://www.tradingview.com/chart/?symbol="
+            + urllib.parse.quote(f"TADAWUL:{stock['ticker']}")
+        )
+        line = (
+            f"{icon} <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> "
+            f"{stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
+        )
         lines.append(line)
 
     footer = ["", "📊 المصدر: sahmk.sa"]
-
-    chunks = [lines[i:i + 25] for i in range(0, len(lines), 25)]
-    for idx, chunk in enumerate(chunks):
-        parts = (header if idx == 0 else []) + chunk + (footer if idx == len(chunks) - 1 else [])
-        send_to_telegram("\n".join(parts))
+    chunks = build_message_chunks(header, lines, footer)
+    for chunk in chunks:
+        send_to_telegram(chunk)
 
 
 if __name__ == "__main__":
