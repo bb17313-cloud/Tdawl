@@ -87,7 +87,7 @@ def to_float(value):
 
 
 def fetch_top_movers():
-    api_key = os.environ.get("SAHMK_API_KEY")
+    api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
     if not api_key:
         print("Missing SAHMK_API_KEY")
         return []
@@ -253,7 +253,7 @@ def main():
     for stock in top_stocks:
         is_new = old_tickers is not None and stock["ticker"] not in old_tickers
         icon = "🆕" if is_new else "🟢"
-        tv_link = f"https://www.tradingview.com/symbols/TADAWUL-{stock['ticker']}/"
+        tv_link = f"https://www.tradingview.com/chart/?symbol={urllib.parse.quote('TADAWUL:' + stock['ticker'])}"
         line = f"{icon} <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> {stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
         lines.append(line)
 
