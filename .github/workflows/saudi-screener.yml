@@ -2,7 +2,9 @@ name: Saudi Market Movers Live Bot
 
 on:
   schedule:
-    - cron: '*/10 6-12 * * 0-4'
+    - cron: '45 6 * * 0-4'
+    - cron: '*/15 7-11 * * 0-4'
+    - cron: '0,15,30 12 * * 0-4'
   workflow_dispatch:
 
 concurrency:
@@ -12,31 +14,17 @@ concurrency:
 jobs:
   run-saudi-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 10
     steps:
-      - name: Check Market Hours
-        id: market_check
-        run: |
-          dow=$(date -u +%w)
-          hm=$((10#$(date -u +%H%M)))
-          if [ "$dow" -le 4 ] && [ "$hm" -ge 645 ] && [ "$hm" -lt 1230 ]; then
-            echo "is_open=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_open=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Checkout repository
-        if: steps.market_check.outputs.is_open == 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v4
 
       - name: Set up Python
-        if: steps.market_check.outputs.is_open == 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Cache Market State
-        if: steps.market_check.outputs.is_open == 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/cache@v4
         with:
           path: saudi_state.json
@@ -45,18 +33,9 @@ jobs:
             saudi-state-
 
       - name: Run Saudi Market Scanner
-        if: steps.market_check.outputs.is_open == 'true' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           SAHMK_API_KEY: ${{ secrets.SAHMK_API_KEY }}
-        run: |
-          end=$(date -u -d "12:30" +%s)
-          while true; do
-            python screener.py || true
-            [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && break
-            now=$(date -u +%s)
-            next=$(( now - now % 900 + 900 ))
-            [ "$next" -gt "$end" ] && break
-            sleep $(( next - now ))
-          done
+          PYTHONUNBUFFERED: '1'
+        run: python screener.py
