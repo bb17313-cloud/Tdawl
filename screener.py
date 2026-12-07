@@ -158,6 +158,35 @@ def fetch_top_movers():
     return stocks
 
 
+def fetch_tasi():
+    api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
+    if not api_key:
+        return None
+
+    data = None
+    for base in API_BASES:
+        url = f"{base}/market/summary/?index=TASI"
+        req = urllib.request.Request(url, headers={"X-API-Key": api_key})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            break
+        except Exception as e:
+            print(f"TASI request failed for {base}: {e}")
+
+    if not isinstance(data, dict):
+        return None
+
+    value = to_float(data.get("index_value"))
+    pct = to_float(data.get("index_change_percent"))
+    if value is None or pct is None or pct <= -100:
+        print("TASI unexpected response:", json.dumps(data, ensure_ascii=False)[:300])
+        return None
+
+    change = value - (value / (1 + pct / 100))
+    return {"value": value, "pct": pct, "change": change}
+
+
 def load_old_tickers():
     if not os.path.exists(STATE_FILE):
         return None
@@ -243,11 +272,17 @@ def main():
     ksa_tz = timezone(timedelta(hours=3))
     current_time = datetime.now(ksa_tz).strftime("%H:%M")
 
+    tasi = fetch_tasi()
     header = [
         "🚨 <b>Tadawul Market Movers</b>",
         f"⏰ <code>{current_time}</code>",
-        ""
     ]
+    if tasi:
+        tasi_icon = "🟢" if tasi["pct"] >= 0 else "🔴"
+        header.append(
+            f"{tasi_icon} <b>TASI:</b> {tasi['value']:,.2f} | {tasi['change']:+,.2f} ({tasi['pct']:+.2f}%)"
+        )
+    header.append("")
 
     lines = []
     for stock in top_stocks:
