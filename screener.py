@@ -1,19 +1,20 @@
 import os
-import time
-import html
 import json
-import re
 import urllib.request
 import urllib.parse
-from html.parser import HTMLParser
+import urllib.error
 from datetime import datetime, timezone, timedelta
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 STATE_FILE = "saudi_state.json"
 
 MIN_PCT = 0.5
-MIN_AVG_VOLUME = 30000
+MIN_AVG_VOLUME = 30000   # يُطبَّق على حقل volume القادم من الـ API
 TOP_N = 50
+
+API_BASES = (
+    "https://api.sahmk.sa/api/v1",
+    "https://app.sahmk.sa/api/v1",
+)
 
 SAUDI_NAMES = {
     "1120": "الراجحي", "1150": "الإنماء",
@@ -78,49 +79,83 @@ SAUDI_NAMES = {
 }
 
 
-class GoogleSaudiStockParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.in_price_div = False
-        self.prices = []
-        self.full_text = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("div", "span"):
-            for k, v in attrs:
-                if k == "class" and "N6SYTe" in v:
-                    self.in_price_div = True
-
-    def handle_data(self, data):
-        clean_data = html.unescape(data).strip()
-        if not clean_data:
-            return
-        self.full_text.append(clean_data)
-        if self.in_price_div:
-            self.prices.append(clean_data)
-            self.in_price_div = False
-
-    def handle_endtag(self, tag):
-        if tag in ("div", "span"):
-            self.in_price_div = False
-
-
-def parse_volume(text):
-    t = str(text).replace(",", "").replace("\xa0", "").strip().upper()
-    mult = 1
-    if t.endswith("K"):
-        mult = 1_000
-        t = t[:-1]
-    elif t.endswith("M"):
-        mult = 1_000_000
-        t = t[:-1]
-    elif t.endswith("B"):
-        mult = 1_000_000_000
-        t = t[:-1]
+def to_float(value):
     try:
-        return float(t) * mult
+        return float(str(value).replace(",", "").replace("%", "").strip())
     except:
         return None
+
+
+def fetch_top_movers():
+    api_key = os.environ.get("SAHMK_API_KEY")
+    if not api_key:
+        print("Missing SAHMK_API_KEY")
+        return []
+
+    data = None
+    for base in API_BASES:
+        url = f"{base}/market/gainers/?limit={TOP_N}"
+        req = urllib.request.Request(url, headers={"X-API-Key": api_key})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")[:300]
+            print(f"HTTP {e.code} from {base}: {body}")
+        except Exception as e:
+            print(f"Request failed for {base}: {e}")
+
+    if data is None:
+        return []
+
+    rows = []
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        for key in ("gainers", "results", "data", "stocks", "items"):
+            if isinstance(data.get(key), list):
+                rows = data[key]
+                break
+
+    if not rows:
+        print("Unexpected response shape:", json.dumps(data, ensure_ascii=False)[:500])
+        return []
+
+    stocks = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+
+        ticker = str(row.get("symbol") or row.get("ticker") or "").strip()
+        price = to_float(row.get("price"))
+        pct = to_float(row.get("change_percent"))
+        volume = to_float(row.get("volume"))
+
+        if not ticker or price is None or pct is None:
+            continue
+        if pct < MIN_PCT:
+            continue
+        if volume is not None and volume < MIN_AVG_VOLUME:
+            continue
+
+        name = (
+            SAUDI_NAMES.get(ticker)
+            or row.get("name")
+            or row.get("name_ar")
+            or row.get("name_en")
+            or ""
+        )
+
+        stocks.append({
+            "ticker": ticker,
+            "name": name,
+            "price": price,
+            "pct": pct
+        })
+
+    print("Rows from API:", len(rows), "| After filters:", len(stocks))
+    return stocks
 
 
 def load_old_tickers():
@@ -131,81 +166,6 @@ def load_old_tickers():
             return set(json.load(f).keys())
     except:
         return None
-
-
-def fetch_saudi_stock(ticker):
-    for exch in ("TADAWUL", "TDWL"):
-        url = f"https://www.google.com/finance/quote/{ticker}:{exch}?hl=en"
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-            "Accept-Language": "en-US,en;q=0.9",
-        }
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as response:
-                html_content = response.read().decode("utf-8")
-
-            parser = GoogleSaudiStockParser()
-            parser.feed(html_content)
-
-            first_price = next(iter(parser.prices), None)
-            if not first_price:
-                continue
-
-            cleaned = (
-                str(first_price)
-                .replace("SAR", "")
-                .replace("ر.س", "")
-                .replace(",", "")
-                .replace("\xa0", "")
-                .replace("\u00a0", "")
-                .strip()
-            )
-            try:
-                price = float(cleaned)
-            except:
-                continue
-
-            avg_volume = None
-            for i, txt in enumerate(parser.full_text):
-                if txt.lower() == "avg volume":
-                    for nxt in parser.full_text[i + 1:i + 4]:
-                        avg_volume = parse_volume(nxt)
-                        if avg_volume is not None:
-                            break
-                    break
-
-            # استخراج النسبة بدقة (فقط النسب المنطقية للسوق السعودي)
-            pct_change = 0.0
-            joined = " ".join(parser.full_text)
-            matches = re.findall(r'([+\-−–—]?\d{1,2}\.\d{1,2})\s*%', joined)
-
-            candidates = []
-            for m in matches:
-                try:
-                    val = float(m.replace("−", "-").replace("–", "-").replace("—", "-"))
-                    if 0.15 <= val <= 10.50:
-                        candidates.append(val)
-                except:
-                    continue
-
-            if candidates:
-                pct_change = min(candidates)  # أقرب نسبة منطقية
-
-            if pct_change < MIN_PCT:
-                return None
-            if avg_volume is None or avg_volume < MIN_AVG_VOLUME:
-                return None
-
-            return {
-                "ticker": ticker,
-                "name": SAUDI_NAMES.get(ticker, ""),
-                "price": price,
-                "pct": pct_change
-            }
-        except Exception:
-            continue
-    return None
 
 
 def has_market_changed(valid_stocks):
@@ -263,17 +223,7 @@ def send_to_telegram(message_text):
 
 def main():
     print("Scanning Saudi Market...")
-    valid_stocks = []
-
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        futures = {
-            executor.submit(fetch_saudi_stock, t): t
-            for t in SAUDI_NAMES.keys()
-        }
-        for future in as_completed(futures):
-            res = future.result()
-            if res:
-                valid_stocks.append(res)
+    valid_stocks = fetch_top_movers()
 
     print("Rising stocks count:", len(valid_stocks))
 
@@ -307,7 +257,7 @@ def main():
         line = f"{icon} <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> {stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
         lines.append(line)
 
-    footer = ["", "📊 المصدر: Google Finance"]
+    footer = ["", "📊 المصدر: sahmk.sa"]
 
     chunks = [lines[i:i + 25] for i in range(0, len(lines), 25)]
     for idx, chunk in enumerate(chunks):
