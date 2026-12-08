@@ -262,6 +262,23 @@ def send_to_telegram(message_text):
 
 def main():
     print("Scanning Saudi Market...")
+
+    ksa_tz = timezone(timedelta(hours=3))
+    now = datetime.now(ksa_tz)
+    current_time = now.strftime("%H:%M")
+
+    # أيام التداول فقط (أحد–خميس)
+    if now.weekday() in (4, 5):  # الجمعة والسبت
+        print(f"Outside trading days ({current_time}). Skipping.")
+        return
+
+    # من 10:00 حتى 15:30 بقوة
+    market_start = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    market_end = now.replace(hour=15, minute=30, second=0, microsecond=0)
+    if now < market_start or now > market_end:
+        print(f"Outside market hours ({current_time}). Skipping.")
+        return
+
     valid_stocks = fetch_top_movers()
     print("Rising stocks count:", len(valid_stocks))
 
@@ -287,9 +304,6 @@ def main():
 
     save_state(new_snapshot)
 
-    ksa_tz = timezone(timedelta(hours=3))
-    current_time = datetime.now(ksa_tz).strftime("%H:%M")
-
     tasi = fetch_tasi()
     header = [
         "🚨 <b>Tadawul Market Movers</b>",
@@ -297,8 +311,9 @@ def main():
     ]
     if tasi:
         tasi_icon = "🟢" if tasi["pct"] >= 0 else "🔴"
+        tasi_link = "https://www.tradingview.com/chart/?symbol=" + urllib.parse.quote("TADAWUL:TASI")
         header.append(
-            f"{tasi_icon} <b>TASI:</b> {tasi['value']:,.2f} | {tasi['change']:+,.2f} ({tasi['pct']:+.2f}%)"
+            f"{tasi_icon} <b><a href=\"{tasi_link}\">TASI</a>:</b> {tasi['value']:,.2f} | {tasi['change']:+,.2f} ({tasi['pct']:+.2f}%)"
         )
     header.append("")
 
