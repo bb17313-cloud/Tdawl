@@ -10,6 +10,7 @@ STATE_FILE = "saudi_state.json"
 MIN_PCT = 0.5
 MIN_AVG_VOLUME = 15000
 TOP_N = 50
+LIST_LIMIT = 10  # عدد العناصر في كل قائمة إضافية (ارتفاعاً / انخفاضاً / حجماً / قيمة) للحفاظ على وضوح الرسالة
 MAX_TG_LEN = 3800
 
 API_BASES = (
@@ -89,6 +90,15 @@ def to_float(value):
         return None
 
 
+def pick_first_number(row, keys):
+    for k in keys:
+        if k in row and row[k] is not None:
+            val = to_float(row[k])
+            if val is not None:
+                return val
+    return None
+
+
 def api_get_json(path, api_key):
     headers = {
         "X-API-Key": api_key,
@@ -108,45 +118,30 @@ def api_get_json(path, api_key):
     return None
 
 
-def fetch_top_movers():
-    api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
-    if not api_key:
-        print("Missing SAHMK_API_KEY")
-        return []
-
-    data = api_get_json(f"/market/gainers/?limit={TOP_N}", api_key)
-    if data is None:
-        return []
-
-    rows = []
+def extract_rows(data, preferred_keys):
     if isinstance(data, list):
-        rows = data
-    elif isinstance(data, dict):
-        for key in ("gainers", "results", "data", "stocks", "items"):
+        return data
+    if isinstance(data, dict):
+        for key in preferred_keys + ("results", "data", "stocks", "items"):
             if isinstance(data.get(key), list):
-                rows = data[key]
-                break
+                return data[key]
+    return []
 
-    if not rows:
-        print("Unexpected response shape:", json.dumps(data, ensure_ascii=False)[:500])
-        return []
 
-    stocks = []
+def parse_stock_rows(data, preferred_keys):
+    rows = extract_rows(data, preferred_keys)
+    parsed = []
     for row in rows:
         if not isinstance(row, dict):
             continue
-
         ticker = str(row.get("symbol") or row.get("ticker") or "").strip()
-        price = to_float(row.get("price"))
-        pct = to_float(row.get("change_percent"))
-        volume = to_float(row.get("volume"))
+        if not ticker:
+            continue
 
-        if not ticker or price is None or pct is None:
-            continue
-        if pct < MIN_PCT:
-            continue
-        if volume is not None and volume < MIN_AVG_VOLUME:
-            continue
+        price = pick_first_number(row, ("price", "last_price", "close"))
+        pct = pick_first_number(row, ("change_percent", "pct_change", "percent_change", "change_pct"))
+        volume = pick_first_number(row, ("volume", "avg_volume", "total_volume"))
+        value = pick_first_number(row, ("value", "turnover", "trading_value", "amount"))
 
         name = (
             SAUDI_NAMES.get(ticker)
@@ -156,22 +151,81 @@ def fetch_top_movers():
             or ""
         )
 
-        stocks.append({
+        parsed.append({
             "ticker": ticker,
             "name": name,
             "price": price,
             "pct": pct,
+            "volume": volume,
+            "value": value,
         })
-
-    print("Rows from API:", len(rows), "| After filters:", len(stocks))
-    return stocks
+    return parsed
 
 
-def fetch_tasi():
-    api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
-    if not api_key:
-        return None
+def tv_link_for(ticker):
+    return "https://www.tradingview.com/chart/?symbol=" + urllib.parse.quote(f"TADAWUL:{ticker}")
 
+
+def format_stock_line(item, prefix_icon="•", show_metric=None):
+    link = tv_link_for(item["ticker"])
+    price_str = f"{item['price']:.2f}" if item["price"] is not None else "-"
+    pct_str = f"{item['pct']:+.2f}%" if item["pct"] is not None else "-"
+    base = f"{prefix_icon} <a href=\"{link}\">{item['ticker']}</a> {item['name']} | <code>{price_str}</code> | <code>{pct_str}</code>"
+    if show_metric:
+        base += f" | {show_metric}"
+    return base
+
+
+def fetch_market_lists(api_key):
+    """
+    يستخدم حد أقصى 4 طلبات للأسهم + 1 طلب لمؤشر تاسي = 5 طلبات كحد أقصى في كل تشغيل
+    (20 تشغيلاً يومياً × 5 طلبات = 100 طلب كحد أقصى يومياً).
+    """
+    gainers_raw = api_get_json(f"/market/gainers/?limit={TOP_N}", api_key)
+    losers_raw = api_get_json(f"/market/losers/?limit={LIST_LIMIT}", api_key)
+    volume_raw = api_get_json(f"/market/most-active/?sort=volume&limit={LIST_LIMIT}", api_key)
+    value_raw = api_get_json(f"/market/most-active/?sort=value&limit={LIST_LIMIT}", api_key)
+
+    all_gainers = parse_stock_rows(gainers_raw, ("gainers",))
+    top_rising_50 = [
+        s for s in all_gainers
+        if s["price"] is not None
+        and s["pct"] is not None
+        and s["pct"] >= MIN_PCT
+        and (s["volume"] is None or s["volume"] >= MIN_AVG_VOLUME)
+    ]
+    top_rising_50.sort(key=lambda x: x["pct"], reverse=True)
+    top_rising_50 = top_rising_50[:TOP_N]
+
+    top_gainers = [s for s in all_gainers if s["pct"] is not None]
+    top_gainers.sort(key=lambda x: x["pct"], reverse=True)
+    top_gainers = top_gainers[:LIST_LIMIT]
+
+    losers = parse_stock_rows(losers_raw, ("losers",))
+    losers = [s for s in losers if s["pct"] is not None]
+    losers.sort(key=lambda x: x["pct"])
+    losers = losers[:LIST_LIMIT]
+
+    by_volume = parse_stock_rows(volume_raw, ("most_active", "active", "by_volume"))
+    by_volume = [s for s in by_volume if s["volume"] is not None]
+    by_volume.sort(key=lambda x: x["volume"], reverse=True)
+    by_volume = by_volume[:LIST_LIMIT]
+
+    by_value = parse_stock_rows(value_raw, ("most_active", "active", "by_value"))
+    by_value = [s for s in by_value if s["value"] is not None]
+    by_value.sort(key=lambda x: x["value"], reverse=True)
+    by_value = by_value[:LIST_LIMIT]
+
+    return {
+        "top_rising_50": top_rising_50,
+        "top_gainers": top_gainers,
+        "losers": losers,
+        "by_volume": by_volume,
+        "by_value": by_value,
+    }
+
+
+def fetch_tasi(api_key):
     data = api_get_json("/market/summary/?index=TASI", api_key)
     if not isinstance(data, dict):
         return None
@@ -279,34 +333,36 @@ def main():
         print(f"Outside market hours ({current_time}). Skipping.")
         return
 
-    valid_stocks = fetch_top_movers()
-    print("Rising stocks count:", len(valid_stocks))
-
-    if not valid_stocks:
-        print("No rising stocks found.")
+    api_key = (os.environ.get("SAHMK_API_KEY") or "").strip()
+    if not api_key:
+        print("Missing SAHMK_API_KEY")
         return
 
-    sorted_stocks = sorted(valid_stocks, key=lambda x: x["pct"], reverse=True)
-    top_stocks = sorted_stocks[:TOP_N]
+    lists_data = fetch_market_lists(api_key)
+    top_rising_50 = lists_data["top_rising_50"]
+    top_gainers = lists_data["top_gainers"]
+    losers = lists_data["losers"]
+    by_volume = lists_data["by_volume"]
+    by_value = lists_data["by_value"]
+
+    has_any_data = any((top_rising_50, top_gainers, losers, by_volume, by_value))
+    if not has_any_data:
+        print("No market lists data found.")
+        return
 
     old_snapshot = load_state()
     old_tickers = set(old_snapshot.keys()) if old_snapshot else None
 
-    new_snapshot = {
-        item["ticker"]: {"price": item["price"], "pct": item["pct"]}
-        for item in top_stocks
-    }
+    if top_rising_50:
+        new_snapshot = {
+            item["ticker"]: {"price": item["price"], "pct": item["pct"]}
+            for item in top_rising_50
+        }
+        save_state(new_snapshot)
 
-    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    if not is_manual and new_snapshot == old_snapshot:
-        print("No price updates since last run.")
-        return
-
-    save_state(new_snapshot)
-
-    tasi = fetch_tasi()
+    tasi = fetch_tasi(api_key)
     header = [
-        "🚨 <b>Tadawul Market Movers</b>",
+        "🚨 <b>تقرير السوق السعودي المدمج</b>",
         f"⏰ <code>{current_time}</code>",
     ]
     if tasi:
@@ -318,18 +374,52 @@ def main():
     header.append("")
 
     lines = []
-    for stock in top_stocks:
-        is_new = old_tickers is not None and stock["ticker"] not in old_tickers
-        icon = "🆕" if is_new else "🟢"
-        tv_link = (
-            "https://www.tradingview.com/chart/?symbol="
-            + urllib.parse.quote(f"TADAWUL:{stock['ticker']}")
-        )
-        line = (
-            f"{icon} <a href=\"{tv_link}\">{stock['ticker']}</a> "
-            f"{stock['name']} | <code>{stock['price']:.2f}</code> | <code>+{stock['pct']:.2f}%</code>"
-        )
-        lines.append(line)
+
+    # 1) أعلى 50 سهماً ارتفاعاً بأكثر من 0.5%
+    lines.append(f"📈 <b>أعلى {len(top_rising_50)} سهماً ارتفاعاً (&gt; {MIN_PCT}%):</b>")
+    if top_rising_50:
+        for stock in top_rising_50:
+            is_new = old_tickers is not None and stock["ticker"] not in old_tickers
+            icon = "🆕" if is_new else "🟢"
+            lines.append(format_stock_line(stock, prefix_icon=icon))
+    else:
+        lines.append("• لا توجد أسهم مطابقة حالياً.")
+    lines.append("")
+
+    # 2) الأكثر ارتفاعاً
+    lines.append(f"🚀 <b>الأكثر ارتفاعاً (أعلى {LIST_LIMIT}):</b>")
+    if top_gainers:
+        for stock in top_gainers:
+            lines.append(format_stock_line(stock, prefix_icon="🟢"))
+    else:
+        lines.append("• لا توجد بيانات متاحة.")
+    lines.append("")
+
+    # 3) الأكثر انخفاضاً
+    lines.append(f"📉 <b>الأكثر انخفاضاً (أعلى {LIST_LIMIT}):</b>")
+    if losers:
+        for stock in losers:
+            lines.append(format_stock_line(stock, prefix_icon="🔴"))
+    else:
+        lines.append("• لا توجد بيانات متاحة.")
+    lines.append("")
+
+    # 4) الأعلى من حيث الحجم
+    lines.append(f"📊 <b>الأعلى من حيث الحجم (أعلى {LIST_LIMIT}):</b>")
+    if by_volume:
+        for stock in by_volume:
+            lines.append(format_stock_line(stock, prefix_icon="📦", show_metric=f"حجم: <code>{stock['volume']:,.0f}</code>"))
+    else:
+        lines.append("• لا توجد بيانات متاحة.")
+    lines.append("")
+
+    # 5) الأعلى من حيث القيمة
+    lines.append(f"💰 <b>الأعلى من حيث القيمة (أعلى {LIST_LIMIT}):</b>")
+    if by_value:
+        for stock in by_value:
+            lines.append(format_stock_line(stock, prefix_icon="💵", show_metric=f"قيمة: <code>{stock['value']:,.0f}</code>"))
+    else:
+        lines.append("• لا توجد بيانات متاحة.")
 
     footer = ["", "📊 المصدر: sahmk.sa"]
     chunks = build_message_chunks(header, lines, footer)
