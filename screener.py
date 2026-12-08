@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 STATE_FILE = "saudi_state.json"
 
 MIN_PCT = 0.5
-MIN_AVG_VOLUME = 30000  # يُطبَّق على حقل volume القادم من الـ API
+MIN_AVG_VOLUME = 15000
 TOP_N = 50
 MAX_TG_LEN = 3800
 
@@ -313,7 +313,7 @@ def main():
         tasi_icon = "🟢" if tasi["pct"] >= 0 else "🔴"
         tasi_link = "https://www.tradingview.com/chart/?symbol=" + urllib.parse.quote("TADAWUL:TASI")
         header.append(
-            f"{tasi_icon} <b><a href=\"{tasi_link}\">TASI</a>:</b> {tasi['value']:,.2f} | {tasi['change']:+,.2f} ({tasi['pct']:+.2f}%)"
+            f"{tasi_icon} <a href=\"{tasi_link}\">TASI</a>: <code>{tasi['value']:,.2f}</code> | <code>{tasi['change']:+,.2f}</code> (<code>{tasi['pct']:+.2f}%</code>)"
         )
     header.append("")
 
@@ -326,8 +326,8 @@ def main():
             + urllib.parse.quote(f"TADAWUL:{stock['ticker']}")
         )
         line = (
-            f"{icon} <b><a href=\"{tv_link}\">{stock['ticker']}</a></b> "
-            f"{stock['name']} | {stock['price']:.2f} | <b>+{stock['pct']:.2f}%</b>"
+            f"{icon} <a href=\"{tv_link}\">{stock['ticker']}</a> "
+            f"{stock['name']} | <code>{stock['price']:.2f}</code> | <code>+{stock['pct']:.2f}%</code>"
         )
         lines.append(line)
 
