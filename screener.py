@@ -184,7 +184,6 @@ def fetch_market_lists(api_key):
     gainers_raw = api_get_json(f"/market/gainers/?limit={TOP_N}", api_key)
     losers_raw = api_get_json(f"/market/losers/?limit={LIST_LIMIT}", api_key)
     volume_raw = api_get_json(f"/market/most-active/?sort=volume&limit={LIST_LIMIT}", api_key)
-    value_raw = api_get_json(f"/market/most-active/?sort=value&limit={LIST_LIMIT}", api_key)
 
     all_gainers = parse_stock_rows(gainers_raw, ("gainers",))
     top_rising_50 = [
@@ -211,17 +210,11 @@ def fetch_market_lists(api_key):
     by_volume.sort(key=lambda x: x["volume"], reverse=True)
     by_volume = by_volume[:LIST_LIMIT]
 
-    by_value = parse_stock_rows(value_raw, ("most_active", "active", "by_value"))
-    by_value = [s for s in by_value if s["value"] is not None]
-    by_value.sort(key=lambda x: x["value"], reverse=True)
-    by_value = by_value[:LIST_LIMIT]
-
     return {
         "top_rising_50": top_rising_50,
         "top_gainers": top_gainers,
         "losers": losers,
         "by_volume": by_volume,
-        "by_value": by_value,
     }
 
 
@@ -343,9 +336,8 @@ def main():
     top_gainers = lists_data["top_gainers"]
     losers = lists_data["losers"]
     by_volume = lists_data["by_volume"]
-    by_value = lists_data["by_value"]
 
-    has_any_data = any((top_rising_50, top_gainers, losers, by_volume, by_value))
+    has_any_data = any((top_rising_50, top_gainers, losers, by_volume))
     if not has_any_data:
         print("No market lists data found.")
         return
@@ -409,15 +401,6 @@ def main():
     if by_volume:
         for stock in by_volume:
             lines.append(format_stock_line(stock, prefix_icon="📦", show_metric=f"حجم: <code>{stock['volume']:,.0f}</code>"))
-    else:
-        lines.append("• لا توجد بيانات متاحة.")
-    lines.append("")
-
-    # 5) الأعلى من حيث القيمة
-    lines.append(f"💰 <b>الأعلى من حيث القيمة (أعلى {LIST_LIMIT}):</b>")
-    if by_value:
-        for stock in by_value:
-            lines.append(format_stock_line(stock, prefix_icon="💵", show_metric=f"قيمة: <code>{stock['value']:,.0f}</code>"))
     else:
         lines.append("• لا توجد بيانات متاحة.")
 
