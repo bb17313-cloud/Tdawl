@@ -178,12 +178,11 @@ def format_stock_line(item, prefix_icon="•", show_metric=None):
 
 def fetch_market_lists(api_key):
     """
-    يستخدم حد أقصى 4 طلبات للأسهم + 1 طلب لمؤشر تاسي = 5 طلبات كحد أقصى في كل تشغيل
-    (20 تشغيلاً يومياً × 5 طلبات = 100 طلب كحد أقصى يومياً).
+    يستخدم حد أقصى 2 طلبات للأسهم + 1 طلب لمؤشر تاسي = 3 طلبات كحد أقصى في كل تشغيل
+    (30 تشغيلاً يومياً × 3 طلبات = 90 طلب كحد أقصى يومياً).
     """
     gainers_raw = api_get_json(f"/market/gainers/?limit={TOP_N}", api_key)
     losers_raw = api_get_json(f"/market/losers/?limit={LIST_LIMIT}", api_key)
-    volume_raw = api_get_json(f"/market/most-active/?sort=volume&limit={LIST_LIMIT}", api_key)
 
     all_gainers = parse_stock_rows(gainers_raw, ("gainers",))
     top_rising_50 = [
@@ -205,16 +204,10 @@ def fetch_market_lists(api_key):
     losers.sort(key=lambda x: x["pct"])
     losers = losers[:LIST_LIMIT]
 
-    by_volume = parse_stock_rows(volume_raw, ("most_active", "active", "by_volume"))
-    by_volume = [s for s in by_volume if s["volume"] is not None]
-    by_volume.sort(key=lambda x: x["volume"], reverse=True)
-    by_volume = by_volume[:LIST_LIMIT]
-
     return {
         "top_rising_50": top_rising_50,
         "top_gainers": top_gainers,
         "losers": losers,
-        "by_volume": by_volume,
     }
 
 
@@ -335,9 +328,8 @@ def main():
     top_rising_50 = lists_data["top_rising_50"]
     top_gainers = lists_data["top_gainers"]
     losers = lists_data["losers"]
-    by_volume = lists_data["by_volume"]
 
-    has_any_data = any((top_rising_50, top_gainers, losers, by_volume))
+    has_any_data = any((top_rising_50, top_gainers, losers))
     if not has_any_data:
         print("No market lists data found.")
         return
@@ -392,15 +384,6 @@ def main():
     if losers:
         for stock in losers:
             lines.append(format_stock_line(stock, prefix_icon="🔴"))
-    else:
-        lines.append("• لا توجد بيانات متاحة.")
-    lines.append("")
-
-    # 4) الأعلى من حيث الحجم
-    lines.append(f"📊 <b>الأعلى من حيث الحجم (أعلى {LIST_LIMIT}):</b>")
-    if by_volume:
-        for stock in by_volume:
-            lines.append(format_stock_line(stock, prefix_icon="📦", show_metric=f"حجم: <code>{stock['volume']:,.0f}</code>"))
     else:
         lines.append("• لا توجد بيانات متاحة.")
 
