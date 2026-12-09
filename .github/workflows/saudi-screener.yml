@@ -2,13 +2,9 @@ name: Saudi Market Movers Live Bot
 
 on:
   schedule:
-    # كل 14 دقيقة، 24 تشغيلاً من 10:00 إلى 15:22 بتوقيت السعودية
-    - cron: '0,14,28,42,56 7 * * 0-4'
-    - cron: '10,24,38,52 8 * * 0-4'
-    - cron: '6,20,34,48 9 * * 0-4'
-    - cron: '2,16,30,44,58 10 * * 0-4'
-    - cron: '12,26,40,54 11 * * 0-4'
-    - cron: '8,22 12 * * 0-4'
+    # تشغيل واحد يبدأ 10:00 بتوقيت السعودية (07:00 UTC)، ونسخة احتياطية بعده بـ 20 دقيقة
+    - cron: '0 7 * * 0-4'
+    - cron: '20 7 * * 0-4'
   workflow_dispatch:
 
 permissions:
@@ -21,7 +17,7 @@ concurrency:
 jobs:
   run-saudi-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 345
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,13 +27,26 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run Saudi Market Scanner
+      - name: Run Saudi Market Scanner every 11 minutes until 15:30 KSA
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           SAHMK_API_KEY: ${{ secrets.SAHMK_API_KEY }}
           PYTHONUNBUFFERED: '1'
-        run: python screener.py
+        run: |
+          end=$(date -u -d "12:30" +%s)
+          while true; do
+            start=$(date +%s)
+            if [ "$start" -ge "$end" ]; then
+              break
+            fi
+            python screener.py || true
+            elapsed=$(( $(date +%s) - start ))
+            wait=$(( 660 - elapsed ))
+            if [ "$wait" -gt 0 ]; then
+              sleep "$wait"
+            fi
+          done
 
       - name: Commit and push updated market state
         run: |
